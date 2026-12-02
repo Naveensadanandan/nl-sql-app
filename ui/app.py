@@ -8,6 +8,8 @@ Screens
      ask box that always runs on the demo data.
   2. Workspace: pick or add a data source (Postgres / CSV), ask, and see the answer, SQL, result
      table and how the question was read (glossary terms, value matches, assumptions).
+  3. Semantic layer (needs semantic_layer:view): the organisation's business terms; with
+     semantic_layer:edit, add, edit, approve and reject them.
 
 See docs/ui-and-auth.md.
 """
@@ -865,6 +867,192 @@ def get_started_page() -> None:
         )
 
 
+# --------------------------------------------------------------------- page: semantic layer
+
+VIEW, EDIT = "semantic_layer:view", "semantic_layer:edit"
+STATUS_BADGE = {
+    "approved": ":green-badge[:material/verified: Approved]",
+    "proposed": ":orange-badge[:material/pending: Proposed]",
+    "rejected": ":gray-badge[:material/block: Rejected]",
+}
+ORIGIN = {"user": "Added in app", "learned": "Drafted from a question", "upload": "Admin upload"}
+
+
+def can(permission: str) -> bool:
+    return permission in (ss.user or {}).get("permissions", [])
+
+
+def clear_edit() -> None:
+    ss.pop("edit_term", None)
+
+
+@st.dialog("Business term", width="large", on_dismiss=clear_edit)
+def term_dialog(term: dict[str, Any] | None) -> None:
+    """Add a term, or edit one (same name + kind replaces it)."""
+    t = term or {}
+    if term:
+        st.caption("Saving replaces this term. Change the meaning, synonyms or SQL below.")
+    with st.form("term_form", border=False):
+        name = st.text_input(
+            "Term",
+            value=t.get("name", ""),
+            max_chars=200,
+            disabled=bool(term),
+            placeholder="e.g. best customers",
+        )
+        section = st.segmented_control(
+            "Kind",
+            ["business_definition", "metric"],
+            default=t.get("section", "business_definition"),
+            format_func=lambda s: "Metric" if s == "metric" else "Definition",
+            required=True,
+            disabled=bool(term),
+        )
+        description = st.text_area(
+            "Meaning",
+            value=t.get("description", ""),
+            max_chars=2000,
+            placeholder="Top 5 customers by total sales amount in the period asked about",
+        )
+        synonyms = st.text_input(
+            "Also understood as (comma-separated)",
+            value=", ".join(t.get("synonyms", [])),
+            placeholder="top customers, biggest spenders",
+        )
+        sql_expression = st.text_input(
+            "SQL expression (optional)",
+            value=t.get("sql_expression", ""),
+            max_chars=2000,
+            placeholder="customer_id ranked by SUM(total_amount) DESC, LIMIT 5",
+            help="A fragment over your tables. Generated SQL is still validated as read-only.",
+        )
+        approve = st.checkbox(
+            "Approve now",
+            value=t.get("status") == "approved",
+            help="Approved terms are preferred over proposed ones when answering.",
+        )
+        if st.form_submit_button("Save", type="primary", icon=":material/save:"):
+            if not name.strip() or not description.strip() or not section:
+                st.error("Term, kind and meaning are required.")
+                return
+            try:
+                saved = api(
+                    "POST",
+                    "/semantic-layer",
+                    json={
+                        "name": name.strip(),
+                        "section": section,
+                        "description": description.strip(),
+                        "synonyms": [s.strip() for s in synonyms.split(",") if s.strip()],
+                        "sql_expression": sql_expression.strip(),
+                        "approve": approve,
+                    },
+                )
+            except ApiError as e:
+                st.error(str(e))
+                return
+            ss.term_notice = (
+                f"Saved **{saved['name']}**."
+                if saved["indexed"]
+                else f"Saved **{saved['name']}**, but it could not be indexed yet: questions "
+                "will use it after the next reindex."
+            )
+            ss.pop("edit_term", None)
+            st.rerun()
+
+
+def term_action(terms: list[dict[str, Any]]) -> None:
+    """ButtonColumn callback: approve / reject now, or queue the edit dialog."""
+    click = ss.term_actions
+    if click is None:
+        return
+    term = terms[click.row]
+    if "Edit" in click.label:
+        ss.edit_term = term
+        return
+    action = "approve" if "Approve" in click.label else "reject"
+    try:
+        saved = call("POST", f"/semantic-layer/{term['term_id']}/{action}", token=ss.token)
+        ss.term_notice = f"**{saved['name']}** is now {saved['status']}." + (
+            "" if saved["indexed"] else " It will reach answers after the next reindex."
+        )
+    except ApiError as e:
+        ss.term_notice = f":red[Could not {action} **{term['name']}**: {e}]"
+
+
+def semantic_layer_page() -> None:
+    st.title("Semantic layer")
+    st.caption(
+        "Your organisation's business terms and metrics. Questions use approved terms first, "
+        "then proposed ones (including definitions drafted from earlier questions). Every "
+        "answer lists the definitions it used."
+    )
+    if notice := ss.pop("term_notice", None):
+        st.toast(notice, icon=":material/check_circle:")
+    try:
+        data = api("GET", "/semantic-layer")
+    except ApiError as e:
+        st.error(str(e))
+        return
+    if not data["glossary_enabled"]:
+        st.warning("Qdrant is not configured on the API server: saved terms won't reach answers.")
+    editable = data["can_edit"]
+
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        status = st.segmented_control(
+            "Show",
+            ["all", "proposed", "approved", "rejected"],
+            default="all",
+            format_func=str.capitalize,
+            key="term_filter",
+        )
+        if editable and st.button("Add term", icon=":material/add:", type="primary"):
+            ss.pop("edit_term", None)
+            term_dialog(None)
+    terms = [t for t in data["terms"] if status in (None, "all") or t["status"] == status]
+    if not terms:
+        st.info(
+            "No terms yet. Add one, or ask a question that uses a business term: its drafted "
+            "definition shows up here as proposed."
+            if not data["terms"]
+            else "No terms with this status."
+        )
+        return
+
+    def actions(t: dict[str, Any]) -> list[str]:
+        out = [":material/edit: Edit"]
+        if t["status"] != "approved":
+            out.insert(0, ":material/check: Approve")
+        if t["status"] != "rejected":
+            out.append(":material/block: Reject")
+        return out
+
+    df = pd.DataFrame(
+        {
+            "Term": [t["name"] for t in terms],
+            "Kind": ["Metric" if t["section"] == "metric" else "Definition" for t in terms],
+            "Status": [STATUS_BADGE.get(t["status"], t["status"]) for t in terms],
+            "Meaning": [t["description"] for t in terms],
+            "Also understood as": [", ".join(t["synonyms"]) for t in terms],
+            "SQL": [t["sql_expression"] for t in terms],
+            "Source": [ORIGIN.get(t["origin"], t["origin"]) for t in terms],
+            "Last changed by": [t["updated_by"] or "" for t in terms],
+        }
+    )
+    config: dict[str, Any] = {
+        "Status": st.column_config.MarkdownColumn("Status"),
+        "Meaning": st.column_config.TextColumn("Meaning", width="large"),
+    }
+    if editable:
+        df["Actions"] = [actions(t) for t in terms]
+        config["Actions"] = st.column_config.ButtonColumn(
+            "Actions", on_click=term_action, args=(terms,), key="term_actions", pinned=True
+        )
+    st.dataframe(df, column_config=config, hide_index=True, alt="Semantic layer terms")
+    if editable and "edit_term" in ss:
+        term_dialog(ss.edit_term)
+
+
 # -------------------------------------------------------------------------- page: workspace
 
 
@@ -897,6 +1085,11 @@ if ss.token:
             st.Page(get_started_page, title="Get started", icon=":material/school:", default=True),
             st.Page(workspace_page, title="Workspace", icon=":material/dashboard:"),
         ]
+        + (
+            [st.Page(semantic_layer_page, title="Semantic layer", icon=":material/menu_book:")]
+            if can(VIEW)
+            else []
+        )
     )
     nav.run()
     account_box()

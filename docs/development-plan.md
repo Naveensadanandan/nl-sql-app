@@ -34,9 +34,13 @@ Build in order: every phase depends on the eval harness from Phase 0/1.
 
 ## Phase 3: Business glossary (week 5) · F3
 - [ ] `glossary_terms` + versions. `/glossary` CRUD + approve flow. Qdrant hybrid index sync
+  (done: org-scoped `semantic_terms` table with a version counter, `/semantic-layer` list/add/approve/
+  reject gated by `semantic_layer:view`/`:edit` permissions, Postgres → Qdrant sync + reindex;
+  pending: version history rows, hybrid search)
 - [ ] `retrieve_glossary` node. Generator grounding rule (`needs_definition`). `define_term` interrupt
 - [ ] `knowledge/learner.py`: explicit teach flow, thumbs-up → proposed terms, dedupe/merge aliases
 - [ ] Seed terms from the schema (proposed only). Glossary review screen in the UI
+  (done: Semantic layer page; pending: schema seeding)
 - [ ] `glossary` eval suite, including undefined-term cases. Hallucination evaluator
 - **Exit:** zero unsourced-definition violations. ≥ 85% correct usage of defined terms.
 
