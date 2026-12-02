@@ -49,17 +49,19 @@ the exact models and prompts being deployed (see docs/v0.1-release-review.md §5
   3. a new draft from `define_terms`, grounded in real schema columns (any column it cites must
      exist, or the draft is dropped).
   After a successful answer, new drafts are saved as `proposed` (`remember_definitions`), so the
-  same term gives the same answer on every later question. Users change a definition by
-  uploading the same name and section (it replaces the draft) and confirm it by setting
-  `approved`. Never overwrite an existing entry with a draft. If the schema can't support a
+  same term gives the same answer on every later question. Users change a definition on the
+  Semantic layer page or by uploading the same name and section (either replaces the draft),
+  and confirm it by setting `approved`. Never overwrite an existing entry with a draft. If the schema can't support a
   term, the answer asks the user for its definition instead of guessing.
 - **Every answer is explained**: `respond` builds an `Interpretation` (no LLM) with the SQL that
   ran, the definitions given and used, value matches, unclear terms and the reading chosen,
   assumptions, and every debug repair. It is stored in `query_log.interpretation`.
 - **Unresolved values** may be matched loosely (`ILIKE`) and must be listed in `assumptions`.
 - **Source of truth**: the target is Postgres for the glossary and examples, with Qdrant and ES
-  as derived indexes rebuildable with `python -m nlsql.worker.reindex`. In v0.1 the glossary
-  lives only in Qdrant (admin CSV upload + saved drafts), so back up the Qdrant collection.
+  as derived indexes. The glossary is the `semantic_terms` table; every write goes through
+  `knowledge/semantic_layer.py` (Postgres first, then Qdrant), and
+  `python -m nlsql.worker.reindex glossary` rebuilds Qdrant from it. Only the demo glossary is
+  Qdrant-only (seeded from code).
 - **Tenant isolation**: every Qdrant query filters on `organisation_id` (`build_filter`), ES uses
   one index per organisation. In v0.1, the data tables come from config (`NLSQL_DATA_SCHEMA`,
   `NLSQL_DATA_TABLES`) and are shared; per-tenant `ws_<id>` schemas are planned.
@@ -77,6 +79,8 @@ the exact models and prompts being deployed (see docs/v0.1-release-review.md §5
 - **Auth**: every data endpoint takes `CurrentUser` (`api/deps.py`); `organisation_id` / `user_id`
   come from the session, never the request body. Agent state carries only `source_id`; nodes
   resolve the connection with `sources.registry.target_for` (see docs/ui-and-auth.md).
+  Endpoints that need a permission (`core/permissions.py`, e.g. `semantic_layer:view` / `:edit`)
+  take `Depends(require(...))` instead; permissions never filter what answers use or show.
 - **Secrets**: DB credentials are Fernet-encrypted at rest. Never log connection strings or
   raw result rows. Never read `.env`.
 
