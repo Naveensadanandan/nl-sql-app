@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from nlsql.api.routes import ask, auth, sources
+from nlsql.api.routes import ask, auth, semantic_layer, sources
 from nlsql.core import app_db, background, query_store
 from nlsql.core.config import get_settings
 from nlsql.knowledge.demo import seed_demo_knowledge
@@ -46,7 +46,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:  # noqa: BLE001
         log.warning("could not check the query role: %s", type(e).__name__)
     try:
-        await asyncio.to_thread(app_db.ensure_tables)  # users, sessions, data_sources
+        await asyncio.to_thread(app_db.ensure_tables)  # users, sessions, sources, terms
     except Exception as e:  # noqa: BLE001 - log-in fails with 500 until the DB is reachable
         log.warning("app tables unavailable at startup: %s", type(e).__name__)
     background.spawn(warmup(), name="glossary_warmup")  # load fastembed off the first request
@@ -62,6 +62,7 @@ app = FastAPI(title="NL-SQL", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(sources.router)
 app.include_router(ask.router)
+app.include_router(semantic_layer.router)
 
 
 @app.get("/health")
