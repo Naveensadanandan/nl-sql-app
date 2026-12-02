@@ -96,6 +96,22 @@ keeps tenants apart:
 | Glossary (Qdrant) | Every search is filtered on `organisation_id` |
 | Answers (`GET /questions/{id}`) | Returned only to users of the organisation that asked them |
 
+### Permissions
+
+Some screens need a permission on top of a login (table `user_permissions`,
+`core/permissions.py`):
+
+| Permission | Allows |
+|---|---|
+| `semantic_layer:view` | see the organisation's semantic layer (Semantic layer page, `GET /semantic-layer`, the org glossary in `/sources/knowledge`) |
+| `semantic_layer:edit` | add, edit, approve and reject terms (implies view) |
+
+The user who signs up gets both. Users created before permissions existed got both once, when
+the table was created. There are no invites yet, so other grants go through the admin server:
+`PUT /admin/permissions {"username", "permission", "granted"}` (and `GET /admin/permissions`).
+A change applies on the user's next request; the UI navigation updates at the next log-in.
+Permissions don't change answers: every answer still lists the definitions it used.
+
 ### Log-out (`POST /auth/logout`)
 
 This deletes the session row, so the token stops working right away. Tokens also stop working
@@ -265,6 +281,10 @@ Optional, a third terminal for the admin server (glossary CSV upload):
 | GET | `/sources/knowledge?source_id=` | token | glossary terms + indexed values questions on that source use (default: demo organisation) |
 | GET | `/sources/preview?source_id=&rows=5` | token | columns + first rows of each table (default: shared demo data); validated, read-only SQL |
 | DELETE | `/sources/{id}` | token | remove a source (drops an uploaded table) |
+| GET | `/semantic-layer?status=` | `semantic_layer:view` | the organisation's terms (+ `can_edit`) |
+| POST | `/semantic-layer` | `semantic_layer:edit` | `{name, section, description, synonyms, sql_expression, approve}`: add, or replace the same name + section; saved to Postgres, then indexed in Qdrant |
+| POST | `/semantic-layer/{term_id}/approve` | `semantic_layer:edit` | mark approved |
+| POST | `/semantic-layer/{term_id}/reject` | `semantic_layer:edit` | mark rejected (never used again) |
 | POST | `/ask` | token | `{question, source_id?, business_context?}` |
 | GET | `/questions/{id}` | token | stored SQL, rows, interpretation |
 

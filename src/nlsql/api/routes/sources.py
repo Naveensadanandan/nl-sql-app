@@ -169,7 +169,9 @@ async def source_knowledge(user: CurrentUser, source_id: str | None = None) -> d
     }
     if not org:
         return out
-    if s.qdrant_url:
+    if s.qdrant_url and source_id and not user.can("semantic_layer:view"):
+        out["glossary_error"] = "you need the 'semantic_layer:view' permission to see these terms"
+    elif s.qdrant_url:
         try:
             out["glossary"] = await list_glossary(org, None if not source_id else user.user_id)
         except Exception as e:  # noqa: BLE001 - show the rest; the type only, no payloads

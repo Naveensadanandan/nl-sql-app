@@ -30,6 +30,7 @@ class UserOut(BaseModel):
     user_id: str
     username: str
     organisation_id: str
+    permissions: list[str] = []
 
 
 class LoginResponse(BaseModel):
@@ -39,7 +40,12 @@ class LoginResponse(BaseModel):
 
 
 def _out(u: accounts.User) -> UserOut:
-    return UserOut(user_id=u.user_id, username=u.username, organisation_id=u.organisation_id)
+    return UserOut(
+        user_id=u.user_id,
+        username=u.username,
+        organisation_id=u.organisation_id,
+        permissions=sorted(u.permissions),
+    )
 
 
 async def _org_has_data(org: str) -> bool:
@@ -54,9 +60,7 @@ async def _org_has_data(org: str) -> bool:
             index=value_search.index_name(org)
         ):
             return True
-        if s.qdrant_url and await glossary_search.client().collection_exists(
-            s.glossary_collection
-        ):
+        if s.qdrant_url and await glossary_search.client().collection_exists(s.glossary_collection):
             res = await glossary_search.client().count(
                 s.glossary_collection,
                 count_filter=models.Filter(

@@ -81,14 +81,90 @@ def check_identifier(name: str, what: str) -> str:
     return name
 
 
+# libpq / server text -> fixed message. Connect errors carry no SQLSTATE in psycopg, so the
+# driver text is matched, but only these fixed messages reach the user (never the host, user or
+# server text). Refused and timed-out connections share one message on purpose, so the check
+# cannot tell an open port from a filtered one (no port scanning through the app).
+_CONNECT_ERRORS: list[tuple[tuple[str, ...], str]] = [
+    (
+        ("failed to resolve host", "could not translate host name"),
+        "host not found: check the host name in the URL",
+    ),
+    (
+        ("password authentication failed", "authentication failed for user"),
+        "login failed: wrong user name or password",
+    ),
+    (
+        ("certificate",),  # before "does not exist": "root certificate file ... does not exist"
+        "the server's SSL certificate could not be verified: use ?sslmode=require",
+    ),
+    (
+        ("does not exist",),  # FATAL: database "x" does not exist / role "x" does not exist
+        "database or user not found on the server: check the database name and user in the URL",
+    ),
+    (
+        ("is not permitted to log in",),
+        "this role cannot log in: run ALTER ROLE <user> LOGIN on the server",
+    ),
+    (
+        ("permission denied for database", "does not have connect privilege"),
+        "this user may not connect to the database: run GRANT CONNECT ON DATABASE <db> TO <user>",
+    ),
+    (
+        ("no pg_hba.conf entry",),
+        "the server refused this app's address (pg_hba.conf): allow the app's IP on the "
+        "server, or add ?sslmode=require if the server only accepts SSL",
+    ),
+    (
+        ("server does not support ssl",),
+        "the server does not support SSL: remove sslmode from the URL or set ?sslmode=prefer",
+    ),
+    (
+        ("ssl", "encryption"),
+        "the server requires SSL: add ?sslmode=require to the URL",
+    ),
+    (
+        ("too many connections", "remaining connection slots"),
+        "the server has no free connections: try again later or raise max_connections",
+    ),
+    (
+        ("starting up", "shutting down", "in recovery mode"),
+        "the database server is not ready (starting up or shutting down): try again shortly",
+    ),
+    (
+        (
+            "timeout expired",
+            "connection refused",
+            "could not connect",
+            "no route to host",
+            "network is unreachable",
+            "server closed the connection",
+        ),
+        "could not reach the server: check the host and port, that the database is running, "
+        "and that its firewall accepts connections from this app",
+    ),
+]
+
+
+def _connect_error(e: psycopg.Error) -> str:
+    text = str(e).lower()
+    if isinstance(e, psycopg.errors.ConnectionTimeout):
+        return _CONNECT_ERRORS[-1][1]
+    for needles, message in _CONNECT_ERRORS:
+        if any(n in text for n in needles):
+            return message
+    return (
+        "could not connect: check host, port, database, user and password, and that the "
+        "server accepts connections from the app"
+    )
+
+
 def _connect(dsn: str) -> psycopg.Connection:
+    url = normalize_dsn(dsn)
     try:
-        return psycopg.connect(normalize_dsn(dsn), connect_timeout=5, autocommit=False)
+        return psycopg.connect(url, connect_timeout=5, autocommit=False)
     except psycopg.Error as e:
-        raise SourceError(
-            "could not connect: check host, port, database, user and password, and that the "
-            "server accepts connections from the app"
-        ) from e
+        raise SourceError(_connect_error(e)) from e
 
 
 def _check_role(cur: psycopg.Cursor) -> None:

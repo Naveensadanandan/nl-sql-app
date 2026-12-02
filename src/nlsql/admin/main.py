@@ -1,4 +1,5 @@
-"""Admin server (port 8001): load glossary CSVs into Qdrant, category values into Elasticsearch.
+"""Admin server (port 8001): glossary CSVs (Postgres + Qdrant), category values (Elasticsearch),
+user permissions.
 
     uvicorn nlsql.admin.main:app --port 8001
 
@@ -20,9 +21,10 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from qdrant_client import AsyncQdrantClient
 
-from nlsql.core import query_store
+from nlsql.core import permissions, query_store
 from nlsql.core.config import get_settings
 from nlsql.core.tenant import normalize_organisation_id
+from nlsql.knowledge import semantic_layer
 from nlsql.worker import indexing
 
 T = TypeVar("T")
@@ -103,7 +105,40 @@ async def upload_glossary(
         rows = indexing.parse_glossary_csv(raw)
     except indexing.CsvError as e:
         raise HTTPException(422, str(e)) from e
-    return {"indexed": await indexing.index_glossary(qdrant, org, rows)}
+    if org == get_settings().demo_organisation_id:  # the demo glossary is not in Postgres
+        return {"indexed": await indexing.index_glossary(qdrant, org, rows)}
+    # Postgres (source of truth) first, then Qdrant. Same name + section replaces the entry.
+    recs = await anyio.to_thread.run_sync(semantic_layer.upsert_many, org, rows, "admin", "upload")
+    if not await semantic_layer.sync(qdrant, recs):
+        raise HTTPException(503, f"saved {len(recs)} terms; Qdrant indexing failed, run reindex")
+    return {"indexed": len(recs)}
+
+
+class PermissionRequest(BaseModel):
+    username: str
+    permission: str = Field(description=", ".join(permissions.ALL_PERMISSIONS))
+    granted: bool = True
+
+
+@app.get("/admin/permissions", dependencies=[Depends(require_key)])
+async def list_permissions(organisation_id: str | None = None) -> list[dict[str, object]]:
+    """Users and the permissions granted to them (edit implies view)."""
+    org = _org(organisation_id) if organisation_id else None
+    return await anyio.to_thread.run_sync(permissions.list_permissions, org)
+
+
+@app.put("/admin/permissions", dependencies=[Depends(require_key)])
+async def set_permission(body: PermissionRequest) -> dict[str, object]:
+    """Grant (granted=true) or revoke one permission. Applies from the user's next request."""
+    try:
+        await anyio.to_thread.run_sync(
+            permissions.set_permission, body.username, body.permission, body.granted
+        )
+    except permissions.UnknownUser as e:
+        raise HTTPException(404, "unknown username") from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return {"username": body.username, "permission": body.permission, "granted": body.granted}
 
 
 @app.get("/admin/queries", dependencies=[Depends(require_key)])
