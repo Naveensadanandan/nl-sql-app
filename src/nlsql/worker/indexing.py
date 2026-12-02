@@ -1,7 +1,9 @@
 """Index builders for Qdrant (glossary) and Elasticsearch (category values).
 
-Shared by the admin server and, later, `python -m nlsql.worker.reindex`. The layouts match
-`retrieval/glossary_search.py` and `retrieval/value_search.py`; change them together.
+Shared by the admin server, knowledge/semantic_layer.py and `python -m nlsql.worker.reindex`.
+The layouts match `retrieval/glossary_search.py` and `retrieval/value_search.py`; change them
+together. Glossary writes for an organisation go through knowledge/semantic_layer.py (Postgres
+first); only the demo seed calls index_glossary directly.
 """
 
 import asyncio
@@ -139,25 +141,6 @@ async def index_glossary(
             )
         await qdrant.upsert(s.glossary_collection, points=points)
     return len(rows)
-
-
-async def save_proposed(
-    qdrant: AsyncQdrantClient, organisation_id: str, rows: list[GlossaryRow]
-) -> int:
-    """Upsert drafted definitions as `proposed`, org-wide. Never overwrites an existing entry.
-
-    The point id is the same one a CSV upload of that name/section would get, so an admin
-    upload (approved, or an edited proposed) replaces the draft.
-    """
-    s = get_settings()
-    await ensure_glossary_collection(qdrant)
-    fresh = [r.model_copy(update={"status": "proposed", "user_id": None}) for r in rows]
-    ids = [point_id(organisation_id, r) for r in fresh]
-    existing = {
-        str(p.id) for p in await qdrant.retrieve(s.glossary_collection, ids=ids, with_payload=False)
-    }
-    new = [r for r, pid in zip(fresh, ids, strict=True) if pid not in existing]
-    return await index_glossary(qdrant, organisation_id, new) if new else 0
 
 
 # --------------------------------------------------------------- values -> Elasticsearch
