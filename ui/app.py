@@ -232,7 +232,7 @@ def pg_connect_step1(info: dict[str, Any]) -> None:
     mode = st.segmented_control(
         "Connect with", ["Details", "Connection URL"], default="Details", key="pg_mode"
     )
-    with st.form("pg_discover"):
+    with st.form("pg_discover_form"):  # not "pg_discover": that key holds the test result
         if mode == "Connection URL":
             url = st.text_input(
                 "Connection URL",
